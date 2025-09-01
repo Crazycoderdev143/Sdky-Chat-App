@@ -1,0 +1,327 @@
+generator client {
+  provider = "prisma-client-js"
+  output   = "../src/generated/prisma"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// ============================
+// ENUMS
+// ============================
+enum RoomRole {
+  MEMBER
+  ADMIN
+}
+
+enum MessageType {
+  TEXT
+  IMAGE
+  VIDEO
+  AUDIO
+  DOCUMENT
+  STICKER
+  CONTACT
+  LOCATION
+}
+
+enum FileType {
+  IMAGE
+  VIDEO
+  AUDIO
+  DOCUMENT
+  OTHER
+}
+
+enum CallType {
+  VIDEO
+  AUDIO
+}
+
+enum CallStatus {
+  PENDING
+  ONGOING
+  ENDED
+  MISSED
+}
+
+enum GroupPermission {
+  EVERYONE
+  ADMINS_ONLY
+}
+
+// ============================
+// USER MODEL
+// ============================
+model User {
+  id           String    @id @default(uuid())
+  email        String?   @unique
+  mobile       String?   @unique
+  password     String?
+  otp          String?
+  otpExpiresAt DateTime?
+
+  name     String?
+  image    String?
+  about    String? // like "Hey there! I am using WhatsApp"
+  lastSeen DateTime?
+  isOnline Boolean   @default(false)
+  isTyping Boolean   @default(false)
+
+  // Relations
+  rooms         RoomUser[] // memberships (many-to-many join)
+  messages      Message[] // messages sent
+  files         File[] // uploaded files
+  callsMade     Call[]        @relation("Caller")
+  callsReceived Call[]        @relation("Receiver")
+  statuses      Status[]
+  blockedUsers  Blocklist[]   @relation("Blocker")
+  blockedBy     Blocklist[]   @relation("Blocked")
+  activityLogs  ActivityLog[]
+
+  // Rooms created by this user (optional)
+  roomsCreated Room[] @relation("RoomsCreated")
+
+  createdAt            DateTime               @default(now())
+  updatedAt            DateTime               @updatedAt
+  MessageReceipt       MessageReceipt[]
+  GroupCallParticipant GroupCallParticipant[]
+  StatusView           StatusView[]
+
+  @@index([lastSeen])
+}
+
+// ============================
+// ROOM (private chat / group)
+// ============================
+model Room {
+  id          String  @id @default(uuid())
+  name        String?
+  description String?
+  image       String?
+  isGroup     Boolean @default(false)
+
+  // Group settings & creator (optional)
+  createdById     String?
+  createdBy       User?           @relation("RoomsCreated", fields: [createdById], references: [id])
+  inviteLink      String?         @unique
+  messagePolicy   GroupPermission @default(EVERYONE) // who can send messages
+  addMemberPolicy GroupPermission @default(ADMINS_ONLY)
+
+  // Relations
+  users    RoomUser[]
+  messages Message[]
+  calls    GroupCall[]
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([isGroup])
+  @@index([createdById])
+}
+
+// ============================
+// ROOM USER (membership)
+// ============================
+model RoomUser {
+  id       String   @id @default(uuid())
+  user     User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  userId   String
+  room     Room     @relation(fields: [roomId], references: [id], onDelete: Cascade)
+  roomId   String
+  role     RoomRole @default(MEMBER)
+  joinedAt DateTime @default(now())
+  isMuted  Boolean  @default(false)
+
+  @@unique([roomId, userId])
+  @@index([roomId])
+  @@index([userId])
+}
+
+// ============================
+// MESSAGES
+// ============================
+model Message {
+  id        String      @id @default(uuid())
+  type      MessageType @default(TEXT)
+  text      String?
+
+  // Sender relation
+  sender    User   @relation(fields: [senderId], references: [id], onDelete: Restrict)
+  senderId  String
+
+  // Room relation
+  room      Room   @relation(fields: [roomId], references: [id], onDelete: Cascade)
+  roomId    String
+
+  // File attachments (many-to-many or one-to-many, depending on your design)
+  files     File[] @relation("MessageFiles")
+
+  // Reply/forwarding
+  replyTo   Message?   @relation("ReplyTo", fields: [replyToId], references: [id], onDelete: SetNull)
+  replyToId String?
+  replies   Message[]  @relation("ReplyTo") // opposite side
+
+  forwarded Boolean    @default(false)
+
+  // Read receipts
+  receipts MessageReceipt[]
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([roomId, createdAt])
+  @@index([senderId, createdAt])
+}
+
+
+// ============================
+// MESSAGE RECEIPTS (read/delivered checks)
+// ============================
+model MessageReceipt {
+  id          String    @id @default(uuid())
+  message     Message   @relation(fields: [messageId], references: [id], onDelete: Cascade)
+  messageId   String
+  user        User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  userId      String
+  seenAt      DateTime?
+  deliveredAt DateTime?
+
+  @@unique([messageId, userId])
+  @@index([userId])
+  @@index([messageId])
+}
+
+// ============================
+// FILES (media/docs)
+// ============================
+model File {
+  id         String   @id @default(uuid())
+  url        String
+  type       FileType
+  size       Int?
+  uploader   User     @relation(fields: [uploaderId], references: [id], onDelete: Cascade)
+  uploaderId String
+
+  // Many-to-many with Message
+  messages   Message[] @relation("MessageFiles")
+
+  createdAt  DateTime @default(now())
+
+  @@index([uploaderId])
+  @@index([type])
+}
+
+
+// ============================
+// CALLS (1:1)
+// ============================
+model Call {
+  id         String     @id @default(uuid())
+  caller     User       @relation("Caller", fields: [callerId], references: [id], onDelete: Cascade)
+  callerId   String
+  receiver   User       @relation("Receiver", fields: [receiverId], references: [id], onDelete: Cascade)
+  receiverId String
+  type       CallType
+  status     CallStatus @default(PENDING)
+  startedAt  DateTime   @default(now())
+  endedAt    DateTime?
+
+  @@index([callerId, startedAt])
+  @@index([receiverId, startedAt])
+  @@index([status])
+}
+
+// ============================
+// GROUP CALLS
+// ============================
+model GroupCall {
+  id        String     @id @default(uuid())
+  room      Room       @relation(fields: [roomId], references: [id], onDelete: Cascade)
+  roomId    String
+  type      CallType
+  status    CallStatus @default(PENDING)
+  startedAt DateTime   @default(now())
+  endedAt   DateTime?
+
+  participants GroupCallParticipant[]
+
+  @@index([roomId, startedAt])
+  @@index([status])
+}
+
+model GroupCallParticipant {
+  id       String    @id @default(uuid())
+  call     GroupCall @relation(fields: [callId], references: [id], onDelete: Cascade)
+  callId   String
+  user     User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  userId   String
+  joinedAt DateTime  @default(now())
+  leftAt   DateTime?
+
+  @@unique([callId, userId])
+  @@index([userId])
+}
+
+// ============================
+// STATUS / STORIES
+// ============================
+model Status {
+  id        String       @id @default(uuid())
+  user      User         @relation(fields: [userId], references: [id], onDelete: Cascade)
+  userId    String
+  text      String?
+  mediaUrl  String?
+  mediaType String?
+  expiresAt DateTime
+  viewers   StatusView[]
+
+  createdAt DateTime @default(now())
+
+  @@index([userId])
+}
+
+model StatusView {
+  id       String   @id @default(uuid())
+  status   Status   @relation(fields: [statusId], references: [id], onDelete: Cascade)
+  statusId String
+  viewer   User     @relation(fields: [viewerId], references: [id], onDelete: Cascade)
+  viewerId String
+  viewedAt DateTime @default(now())
+
+  @@unique([statusId, viewerId])
+}
+
+// ============================
+// BLOCKLIST
+// ============================
+model Blocklist {
+  id        String   @id @default(uuid())
+  blocker   User     @relation("Blocker", fields: [blockerId], references: [id], onDelete: Cascade)
+  blockerId String
+  blocked   User     @relation("Blocked", fields: [blockedId], references: [id], onDelete: Cascade)
+  blockedId String
+  createdAt DateTime @default(now())
+
+  @@unique([blockerId, blockedId])
+  @@index([blockerId])
+  @@index([blockedId])
+}
+
+// ============================
+// ACTIVITY LOG
+// ============================
+model ActivityLog {
+  id        String   @id @default(uuid())
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  userId    String
+  action    String
+  timestamp DateTime @default(now())
+  metadata  Json?
+
+  @@index([userId, timestamp])
+}
+
+// performance optimization, efficiency, maintainability, readability security and shorter code
